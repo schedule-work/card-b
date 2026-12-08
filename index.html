@@ -6,6 +6,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>DNS > Card-Portal</title>
 
+    <!-- ⚡ 로그인 세션이 없으면 html에 no-session을 붙여, 달력 모양 스켈레톤이 로그인 화면 앞에 잠깐 비치지 않게 한다(아래 스타일 참고) -->
+    <script>
+        (function () {
+            try {
+                var u = JSON.parse(sessionStorage.getItem('cardPortalUser') || 'null');
+                if (!u || !u.token) document.documentElement.classList.add('no-session');
+            } catch (e) {
+                document.documentElement.classList.add('no-session');
+            }
+        })();
+    </script>
+
     <!-- ⚡ 성능 최적화를 위한 CDN Preconnect -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -913,6 +925,18 @@
         .skel-anim {
             animation: skelPulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
         }
+        /* 세션이 없으면(=곧 로그인 화면이 뜰 때) 달력 스켈레톤은 숨기고, 로그인 화면과 같은 그라데이션 배경만 보여 준다 */
+        html.no-session #root > .min-h-screen {
+            display: none;
+        }
+        html.no-session body {
+            background: linear-gradient(to bottom right, rgba(239, 246, 255, 0.6), #f8fafc, rgba(238, 242, 255, 0.4)) fixed;
+        }
+        @media (prefers-color-scheme: dark) {
+            html.no-session body {
+                background: linear-gradient(to bottom right, #070d18, #0b1120, #111827) fixed;
+            }
+        }
     </style>
 </head>
 
@@ -1519,6 +1543,10 @@ function App() {
       return null;
     }
   });
+  // 세션 없이 열렸다가 로그인한 경우, 로그인 화면 전용 배경(no-session)을 걷어낸다.
+  React.useEffect(() => {
+    if (user) document.documentElement.classList.remove('no-session');
+  }, [user]);
   const [loginInput, setLoginInput] = React.useState({
     name: '',
     empNo: ''
