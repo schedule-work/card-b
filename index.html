@@ -508,6 +508,26 @@
             z-index: 20 !important;
         }
 
+        /* 날짜별로 나뉜 예약 중 이어지는 쪽은 칸 경계(1px 선)까지 붙여 막대가 날짜 사이로 이어져 보이게 한다 */
+        .fc-event.ev-from-prev {
+            margin-left: -1px !important;
+            border-top-left-radius: 0 !important;
+            border-bottom-left-radius: 0 !important;
+        }
+
+        .fc-event.ev-to-next {
+            margin-right: -1px !important;
+            border-top-right-radius: 0 !important;
+            border-bottom-right-radius: 0 !important;
+        }
+
+        /* 같은 예약의 다른 날 칸을 마우스 오버로 함께 강조 */
+        .fc-event.fc-link-hl {
+            outline: 1.5px solid rgba(37, 99, 235, 0.55);
+            outline-offset: -1px;
+            border-radius: 4px;
+        }
+
         /* ⚡ "+n개 더보기" 링크 (dayMaxEventRows로 셀 높이가 넘칠 때 노출) */
         .fc-daygrid-more-link {
             font-size: 0.68rem !important;
@@ -1611,6 +1631,8 @@ function App() {
   const [budgetFilter, setBudgetFilter] = React.useState('전체');
   const [toast, setToast] = React.useState(null);
   const [currentTime, setCurrentTime] = React.useState(new Date());
+  const [statusOffset, setStatusOffset] = React.useState(0);
+  const statusTouchX = React.useRef(null);
   const [feedbackDialog, setFeedbackDialog] = React.useState(null);
   const feedbackResolverRef = React.useRef(null);
   const openFeedbackDialog = (kind, message) => new Promise(resolve => {
@@ -1684,6 +1706,30 @@ function App() {
   const formatClock = dateValue => {
     const d = new Date(dateValue);
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  // 로그인 화면 사용 현황: 같은 날이면 "M/D HH:mm ~ HH:mm", 날짜를 넘기면 종료 날짜도 함께 표시
+  const formatBookingRange = ev => {
+    const s = new Date(ev.start), e = new Date(ev.end);
+    const sameDay = s.toDateString() === e.toDateString();
+    return `${formatShortDate(s)} ${formatClock(s)} ~ ${sameDay ? '' : formatShortDate(e) + ' '}${formatClock(e)}`;
+  };
+  // 로그인 화면 사용 현황 타임라인: [지난 예약 최대 10건] + [현재(사용 중/대여 가능)] + [다음 예약 최대 10건]
+  // statusOffset 0 = 현재, 음수 = 이전, 양수 = 이후. 시간이 흘러 목록이 바뀌어도 범위를 벗어나지 않게 아래에서 보정한다.
+  const statusTimeline = React.useMemo(() => {
+    const now = currentTime.getTime();
+    const sorted = [...events].sort((a, b) => new Date(a.start) - new Date(b.start) || new Date(a.end) - new Date(b.end));
+    const past = sorted.filter(ev => new Date(ev.end).getTime() <= now).slice(-10).map(ev => ({ kind: 'past', ev }));
+    const ongoing = sorted.filter(ev => new Date(ev.start).getTime() <= now && now < new Date(ev.end).getTime()).map(ev => ({ kind: 'now', ev }));
+    const future = sorted.filter(ev => new Date(ev.start).getTime() > now).slice(0, 10).map((ev, i) => ({ kind: 'future', ev, first: i === 0 }));
+    const nowEntries = ongoing.length ? ongoing : [{ kind: 'free', ev: null }];
+    return { entries: [...past, ...nowEntries, ...future], nowIdx: past.length };
+  }, [events, currentTime]);
+  const statusIdx = Math.min(Math.max(statusTimeline.nowIdx + statusOffset, 0), statusTimeline.entries.length - 1);
+  const statusEntry = statusTimeline.entries[statusIdx];
+  const moveStatus = delta => {
+    const nextIdx = statusIdx + delta;
+    if (nextIdx < 0 || nextIdx >= statusTimeline.entries.length) return;
+    setStatusOffset(nextIdx - statusTimeline.nowIdx);
   };
   const getDateRangeList = (startDateStr, endDateStr) => {
     const dates = [];
@@ -2061,6 +2107,72 @@ function App() {
   // ⚡ 캘린더 인스턴스(재)생성 직후와 events/budgetFilter 변경 시 공통으로 호출되는 동기화 함수.
   // 로그인 직후 캘린더가 막 생성된 시점에도 이미 불러와 둔 예약 데이터를 즉시 반영해
   // "로그인하자마자 날짜를 눌러도 예약 내역이 비어 보이는" 공백을 없앤다.
+  // ⚡ 여러 날에 걸친 예약을 날짜별 조각으로 나눈다. 막대 하나로 이어 그리면 줄 높이를 유지해야 해서 날짜 칸 안의 순서가
+  // 시간순과 어긋나므로(예: 어제부터 이어진 예약이 오늘 시작한 예약보다 아래로 밀림), 칸마다 따로 시간순으로 번호를 매긴다.
+  //  - 조각 id는 `${원래id}__${n}`, 원본은 extendedProps.origId/origStart/origEnd 로 보관(클릭 시 원래 예약을 연다)
+  //  - 중간에 낀 주말은 별도 조각을 만들지 않고 이웃 조각이 길게 이어 받는다: 토요일은 앞(금요일) 조각이 토요일까지,
+  //    일요일은 뒤(월요일) 조각이 일요일부터 시작한다. 그래서 주말 구간도 FullCalendar가 그리는 진짜 한 줄 막대로 이어진다.
+  //  - cellDate = 조각이 속한 "실제 날짜"(번호·전일/익일 표기 기준), joinPrev/joinNext = 이웃 날짜 조각과 칸 경계로 바로 맞닿는지,
+  //    sunPad = 일요일부터 시작하도록 늘린 막대(글자를 첫 평일 칸에서 시작하게 앞 여백을 준다)
+  const splitEventsByDay = list => {
+    const pieces = [];
+    const dayAt = (base, n) => new Date(base.getFullYear(), base.getMonth(), base.getDate() + n);
+    const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    list.forEach(ev => {
+      const s = new Date(ev.start), e = new Date(ev.end);
+      if (isNaN(s) || isNaN(e)) return;
+      const firstDay = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+      const lastRef = e > s ? new Date(e.getTime() - 1) : s;
+      const lastDay = new Date(lastRef.getFullYear(), lastRef.getMonth(), lastRef.getDate());
+      const total = Math.round((lastDay - firstDay) / 86400000) + 1;
+      const skipped = [];
+      for (let i = 0; i < total; i++) {
+        const dow = dayAt(firstDay, i).getDay();
+        skipped[i] = i > 0 && i < total - 1 && (dow === 0 || dow === 6);
+      }
+      for (let i = 0; i < total; i++) {
+        if (skipped[i]) continue;
+        const day = dayAt(firstDay, i);
+        const isFirst = i === 0, isLast = i === total - 1;
+        const realStart = isFirst ? s : day;
+        const realEnd = isLast ? e : dayAt(firstDay, i + 1);
+        let start = realStart, end = realEnd, sunPad = false;
+        for (let j = i + 1; j < total && skipped[j] && dayAt(firstDay, j).getDay() === 6; j++) end = dayAt(firstDay, j + 1);
+        for (let j = i - 1; j >= 0 && skipped[j] && dayAt(firstDay, j).getDay() === 0; j--) { start = dayAt(firstDay, j); sunPad = true; }
+        pieces.push({
+          ...ev,
+          id: total > 1 ? `${ev.id}__${i}` : ev.id,
+          start,
+          end,
+          extendedProps: {
+            ...ev.extendedProps,
+            origId: ev.id,
+            origStart: ev.start,
+            origEnd: ev.end,
+            cellDate: ymd(day),
+            joinPrev: i > 0 && !skipped[i - 1],
+            joinNext: i < total - 1 && !skipped[i + 1],
+            sunPad,
+            sortStart: realStart.getTime(),
+            sortEnd: realEnd.getTime()
+          }
+        });
+      }
+    });
+    // 날짜별 시간순 번호(시작 → 종료 → 제목 순). 어제부터 이어진 조각은 시작이 00:00이라 맨 위에 온다.
+    const byDay = {};
+    pieces.forEach(pc => {
+      (byDay[pc.extendedProps.cellDate] = byDay[pc.extendedProps.cellDate] || []).push(pc);
+    });
+    Object.values(byDay).forEach(group => {
+      group.sort((a, b) => a.extendedProps.sortStart - b.extendedProps.sortStart || a.extendedProps.sortEnd - b.extendedProps.sortEnd || String(a.title).localeCompare(String(b.title)));
+      group.forEach((pc, i) => {
+        pc.extendedProps.orderNo = i + 1;
+        pc.extendedProps.dayCount = group.length;
+      });
+    });
+    return pieces;
+  };
   const syncCalendarEvents = () => {
     if (!calendarInstanceRef.current) return;
     let visibleEvents = events;
@@ -2075,7 +2187,7 @@ function App() {
     }
     eventsRef.current = visibleEvents;
     calendarInstanceRef.current.removeAllEvents();
-    calendarInstanceRef.current.addEventSource(visibleEvents);
+    calendarInstanceRef.current.addEventSource(splitEventsByDay(visibleEvents));
     calendarInstanceRef.current.render();
   };
   React.useEffect(() => {
@@ -2149,7 +2261,8 @@ function App() {
       height: '100%',
       expandRows: true,
       dayMaxEventRows: getDayMaxEventRows(),
-      eventOrder: 'start',
+      eventDisplay: 'block',
+      eventOrder: (a, b) => (a.orderNo || 0) - (b.orderNo || 0) || a.start - b.start || a.end - b.end,
       scrollTime: getNowScrollTime(),
       nowIndicator: true,
       datesSet: function (info) {
@@ -2261,8 +2374,11 @@ function App() {
             html: ''
           };
         }
-        const start = new Date(arg.event.start);
-        const end = new Date(arg.event.end);
+        // ⚡ 여러 날에 걸친 예약은 syncCalendarEvents에서 날짜별 조각으로 나뉘어 들어온다.
+        // 조각의 start/end는 그 날짜로 잘려 있으므로 시간 표기는 원래 예약의 시작/종료(origStart/origEnd)를 쓴다.
+        const xp = arg.event.extendedProps || {};
+        const start = new Date(xp.origStart || arg.event.start);
+        const end = new Date(xp.origEnd || arg.event.end);
 
         // ⚡ 시간 포맷팅: 9A30-3P 형식
         const formatSingle = d => {
@@ -2273,13 +2389,34 @@ function App() {
           const mStr = m === 0 ? '' : String(m).padStart(2, '0');
           return `${displayH}${ampm}${mStr}`;
         };
-        const timeStr = `${formatSingle(start)}-${formatSingle(end)}`;
+        // ⚡ 종료가 다음 날 이후면 종료 시각 앞에 날짜를 붙인다: 다음 날 → "9A-익일 9A", 그 이후 → "5P-11/14 9A"
+        const dayOnly = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        const dayDiff = Math.round((dayOnly(end) - dayOnly(start)) / 86400000);
+        // ⚡ 전일/익일은 "이 칸의 날짜" 기준이다. 12/7 9A ~ 12/8 8A30 예약이면 12/7 칸은 "9A-익일 8A30", 12/8 칸은 "전일 9A-8A30".
+        //   이틀 넘게 벌어지면 날짜(M/D)로 적는다. 조각의 start는 그 칸의 날짜(첫날은 실제 시작 시각)다.
+        const cellDay = dayOnly(xp.cellDate ? new Date(xp.cellDate + 'T00:00:00') : new Date(arg.event.start));
+        const dayLabel = (d, diff) => diff === 1 ? (d === end ? '익일 ' : '전일 ') : `${d.getMonth() + 1}/${d.getDate()} `;
+        const startDiff = Math.round((cellDay - dayOnly(start)) / 86400000);
+        const endDiff = Math.round((dayOnly(end) - cellDay) / 86400000);
+        const startPrefix = startDiff <= 0 ? '' : dayLabel(start, startDiff);
+        const endPrefix = endDiff <= 0 ? '' : dayLabel(end, endDiff);
+        const timeStr = `${startPrefix}${formatSingle(start)}-${endPrefix}${formatSingle(end)}`;
         const rawTitle = arg.event.title || '';
         const dept = rawTitle.includes(']') ? rawTitle.split(']')[0].replace('[', '') : rawTitle;
         const evColor = arg.event.extendedProps?.colorCode || '#3b82f6';
         const safeTime = escapeHtml(timeStr);
         const safeDept = escapeHtml(dept);
         const isMine = arg.event.extendedProps?.isMine === true;
+        // ⚡ 월 보기 칸 안의 표기: 그 날짜의 시간 순서 번호(2건 이상일 때) + 이어진 예약은 화살표
+        //   시간 글자는 모든 조각이 원래 예약의 전체 기간을 그대로 보여준다(예: "5P-12/14 9A", "9A-익일 8A30").
+        //   전날/다음 날 조각과 칸 경계로 바로 맞닿는 쪽은 여백·모서리 없이 경계까지 붙는다(여백 제거는 CSS .ev-from-prev/.ev-to-next).
+        //   주말은 이웃 조각이 길게 이어 받아 진짜 한 줄 막대로 이어진다.
+        const fromPrev = xp.joinPrev === true;
+        const toNext = xp.joinNext === true;
+        const chipBg = `${evColor}12`;
+        const safeChipTime = safeTime;
+        const fullRange = dayDiff > 0 ? `${start.getMonth() + 1}/${start.getDate()} ${formatSingle(start)} ~ ${end.getMonth() + 1}/${end.getDate()} ${formatSingle(end)}` : timeStr;
+        const orderBadge = xp.dayCount > 1 && xp.orderNo ? `<span class="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-slate-200/80 dark:bg-slate-600/70 text-slate-600 dark:text-slate-200 text-[9px] font-bold leading-none">${xp.orderNo}</span>` : '';
 
         // ⚡ 하루/주 보기(시간표)는 카드가 세로로 길어 한 줄만 쓰면 비어 보이므로 시간·부서·대여자·용도를 모두 보여준다.
         if (arg.view.type.startsWith('timeGrid')) {
@@ -2295,13 +2432,38 @@ function App() {
         }
         // ⚡ 세련된 소프트 파스텔 한 줄 포맷: [시간 / 부서] (예: 2P30-5P / 50병동)
         return {
-          html: `<div style="background-color: ${evColor}12; border-left: 2.5px solid ${isMine ? '#2563eb' : evColor}99; box-shadow: ${isMine ? 'inset 0 0 0 1px rgba(37,99,235,0.22)' : 'none'};" class="w-full px-1.5 py-0.5 rounded text-[11px] flex items-center gap-1.5 leading-normal select-none overflow-hidden whitespace-nowrap" title="${isMine ? 'Me · ' : ''}${safeTime} / ${safeDept}">
-                                <span class="font-bold shrink-0 text-slate-800 dark:text-slate-100 text-[10.5px]">${safeTime}</span>
+          html: `<div style="background: ${chipBg}; ${fromPrev ? 'border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0;' : `border-left: 2.5px solid ${isMine ? '#2563eb' : evColor}99;`} ${toNext ? 'border-top-right-radius: 0; border-bottom-right-radius: 0;' : ''} box-shadow: ${isMine ? 'inset 0 0 0 1px rgba(37,99,235,0.22)' : 'none'};" class="w-full px-1.5 py-0.5 rounded text-[11px] flex items-center gap-1.5 leading-normal select-none overflow-hidden whitespace-nowrap" data-bar="1" ${xp.sunPad ? 'data-sun-pad="1"' : ''} title="${isMine ? 'Me · ' : ''}${escapeHtml(fullRange)} / ${safeDept}">
+                                ${orderBadge}
+                                <span class="font-bold shrink-0 text-slate-800 dark:text-slate-100 text-[10.5px]">${safeChipTime}</span>
                                 <span class="text-slate-300 dark:text-slate-600 text-[9.5px] shrink-0 font-light">/</span>
                                 <span class="font-medium text-[11px] truncate text-slate-600 dark:text-slate-300">${safeDept}</span>
                                 ${isMine ? '<span class="shrink-0 rounded bg-blue-100 text-blue-700 px-1 text-[9px] font-bold">Me</span>' : ''}
                             </div>`
         };
+      },
+      eventClassNames: function (arg) {
+        const xp = arg.event.extendedProps || {};
+        const cls = [];
+        if (xp.joinPrev) cls.push('ev-from-prev');
+        if (xp.joinNext) cls.push('ev-to-next');
+        return cls;
+      },
+      // 같은 예약의 다른 날 칸을 함께 강조(행이 달라져도 눈으로 따라갈 수 있게)
+      eventMouseEnter: function (arg) {
+        const id = arg.event.extendedProps?.origId;
+        if (id == null) return;
+        arg.view.calendar.el.querySelectorAll(`[data-orig="${CSS.escape(String(id))}"]`).forEach(el => el.classList.add('fc-link-hl'));
+      },
+      eventMouseLeave: function (arg) {
+        arg.view.calendar.el.querySelectorAll('.fc-link-hl').forEach(el => el.classList.remove('fc-link-hl'));
+      },
+      eventDidMount: function (arg) {
+        const id = arg.event.extendedProps?.origId;
+        if (id != null) {
+          arg.el.setAttribute('data-orig', String(id));
+          arg.el.setAttribute('data-color', arg.event.extendedProps?.colorCode || '#3b82f6');
+          arg.el.setAttribute('data-day', arg.event.extendedProps?.cellDate || '');
+        }
       },
       unselect: function () {},
       // ⚡ 모바일 탭은 dateClick에서 처리한다. select(드래그 범위 선택)는 터치 기기에서
@@ -2335,18 +2497,17 @@ function App() {
           startDate: sDate,
           endDate: sDate
         });
-        const allFcEvents = calendar.getEvents();
         const clickedTime = clickedDate.getTime();
         const nextDayTime = clickedTime + 24 * 60 * 60 * 1000;
-        const dayEvents = allFcEvents.filter(ev => {
-          return ev.start.getTime() < nextDayTime && ev.end.getTime() > clickedTime;
+        const dayEvents = (eventsRef.current || []).filter(ev => {
+          return new Date(ev.start).getTime() < nextDayTime && new Date(ev.end).getTime() > clickedTime;
         }).map(ev => ({
           id: ev.id,
           title: ev.title,
-          startObj: ev.start,
-          endObj: ev.end,
+          startObj: new Date(ev.start),
+          endObj: new Date(ev.end),
           extendedProps: ev.extendedProps
-        }));
+        })).sort((a, b) => a.startObj - b.startObj || a.endObj - b.endObj);
         setSelectedDateReservations(dayEvents);
         setShowListModal(true);
       },
@@ -2453,22 +2614,21 @@ function App() {
             startDate: sDate,
             endDate: sDate
           });
-          const allFcEvents = calendar.getEvents();
           const clickedTime = new Date(sDate + "T00:00:00").getTime();
           const nextDayTime = clickedTime + 24 * 60 * 60 * 1000;
-          const dayEvents = allFcEvents.filter(ev => {
-            return ev.start.getTime() < nextDayTime && ev.end.getTime() > clickedTime;
+          const dayEvents = (eventsRef.current || []).filter(ev => {
+            return new Date(ev.start).getTime() < nextDayTime && new Date(ev.end).getTime() > clickedTime;
           }).map(ev => ({
             id: ev.id,
             title: ev.title,
-            startObj: ev.start,
-            endObj: ev.end,
+            startObj: new Date(ev.start),
+            endObj: new Date(ev.end),
             extendedProps: ev.extendedProps
-          }));
+          })).sort((a, b) => a.startObj - b.startObj || a.endObj - b.endObj);
           setSelectedDateReservations(dayEvents);
           setShowListModal(true);
         } else {
-          openBookingById(info.event.id, info.event.start, info.event.end);
+          openBookingById(info.event.extendedProps?.origId ?? info.event.id, info.event.start, info.event.end);
         }
       }
     };
@@ -2482,6 +2642,55 @@ function App() {
     };
     const legendObserver = new MutationObserver(fillLegend);
     legendObserver.observe(calendarContainerRef.current, { childList: true, subtree: true });
+    // ⚡ 날짜별로 나뉜 예약 조각 보정(렌더 후 실제 위치를 재서 처리한다).
+    //  1) 일요일부터 시작하도록 늘려 둔 막대는 글자가 좁은 일요일 칸이 아니라 첫 평일 칸에서 시작하도록 앞 여백을 준다.
+    //  2) 이웃한 두 날짜의 막대 높이(줄)가 다르면 두 막대를 잇는 세로 음영 띠를 날짜 경계에 그린다.
+    const drawBookingLinks = () => {
+      const root = calendarContainerRef.current;
+      if (!root) return;
+      root.querySelectorAll('.ev-link').forEach(n => n.remove());
+      root.querySelectorAll('[data-bar][data-sun-pad]').forEach(bar => {
+        const cell = bar.closest('.fc-daygrid-day');
+        if (cell) bar.style.paddingLeft = `${Math.round(cell.getBoundingClientRect().width) + 4}px`;
+      });
+      const groups = {};
+      root.querySelectorAll('.fc-daygrid-event-harness .fc-event[data-orig][data-day]').forEach(chip => {
+        const bar = chip.querySelector('[data-bar]');
+        if (!bar || chip.offsetParent === null || getComputedStyle(chip).visibility === 'hidden') return;
+        (groups[chip.dataset.orig] = groups[chip.dataset.orig] || []).push({ chip, bar, day: chip.dataset.day });
+      });
+      const dayMs = 86400000;
+      const toTime = ds => new Date(ds + 'T00:00:00').getTime();
+      Object.values(groups).forEach(list => {
+        list.sort((a, b) => toTime(a.day) - toTime(b.day));
+        for (let i = 0; i + 1 < list.length; i++) {
+          const L = list[i], R = list[i + 1];
+          if (Math.round((toTime(R.day) - toTime(L.day)) / dayMs) !== 1) continue;
+          const tdL = root.querySelector(`.fc-daygrid-day[data-date="${L.day}"]`);
+          const tdR = root.querySelector(`.fc-daygrid-day[data-date="${R.day}"]`);
+          const frame = tdR && tdR.querySelector('.fc-daygrid-day-frame');
+          if (!tdL || !tdR || !frame || tdL.parentElement !== tdR.parentElement) continue;
+          const a = L.bar.getBoundingClientRect(), b = R.bar.getBoundingClientRect(), f = frame.getBoundingClientRect();
+          if (Math.abs(a.top - b.top) < 2) continue;
+          const top = Math.min(a.top, b.top) - f.top, bottom = Math.max(a.bottom, b.bottom) - f.top;
+          const d = document.createElement('div');
+          d.className = 'ev-link';
+          d.style.cssText = `position:absolute;pointer-events:none;z-index:4;left:-4px;width:8px;top:${top}px;height:${bottom - top}px;border-radius:3px;background:${L.chip.dataset.color || '#3b82f6'}40;`;
+          frame.appendChild(d);
+        }
+      });
+    };
+    let linkTimer = null;
+    const linkObserver = new MutationObserver(() => {
+      clearTimeout(linkTimer);
+      linkTimer = setTimeout(() => {
+        linkObserver.disconnect();
+        try { drawBookingLinks(); } finally {
+          if (calendarContainerRef.current) linkObserver.observe(calendarContainerRef.current, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+        }
+      }, 80);
+    });
+    linkObserver.observe(calendarContainerRef.current, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
     calendar.render();
     fillLegend();
     calendarInstanceRef.current = calendar;
@@ -2615,6 +2824,8 @@ function App() {
     swipeEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
     return () => {
       legendObserver.disconnect();
+      clearTimeout(linkTimer);
+      linkObserver.disconnect();
       swipeEl.removeEventListener('touchstart', onTouchStart);
       swipeEl.removeEventListener('touchmove', onTouchMove);
       swipeEl.removeEventListener('touchend', onTouchEnd);
@@ -2980,28 +3191,47 @@ function App() {
     })), /*#__PURE__*/React.createElement("span", {
       className: "text-[11px] font-medium text-slate-400 dark:text-slate-400 mt-1"
     }, "\uC2E4\uC2DC\uAC04 \uC0C1\uD0DC \uC870\uD68C \uC911...")) : /*#__PURE__*/React.createElement("div", {
-      className: "flex items-center justify-between gap-3"
-    }, /*#__PURE__*/React.createElement("div", {
-      className: "flex items-center gap-3 min-w-0"
+      className: "flex items-center gap-1.5",
+      onTouchStart: e => {
+        statusTouchX.current = e.touches[0].clientX;
+      },
+      onTouchEnd: e => {
+        if (statusTouchX.current == null) return;
+        const dx = e.changedTouches[0].clientX - statusTouchX.current;
+        statusTouchX.current = null;
+        if (Math.abs(dx) > 40) moveStatus(dx < 0 ? 1 : -1);
+      }
+    }, /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      "aria-label": "이전 예약 보기",
+      disabled: statusIdx <= 0,
+      onClick: () => moveStatus(-1),
+      className: "shrink-0 w-7 h-7 -ml-1.5 flex items-center justify-center rounded-lg text-xl leading-none text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-600/50 disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-slate-400 disabled:cursor-default transition"
+    }, "\u2039"), /*#__PURE__*/React.createElement("div", {
+      className: "flex-1 min-w-0 flex items-center gap-3",
+      "aria-live": "polite"
     }, /*#__PURE__*/React.createElement("span", {
-      className: `w-2.5 h-2.5 rounded-full shrink-0 ${currentBooking ? 'bg-red-500' : 'bg-emerald-500'}`
+      className: `w-2.5 h-2.5 rounded-full shrink-0 ${{ past: 'bg-slate-400', now: 'bg-red-500', free: 'bg-emerald-500', future: 'bg-blue-500' }[statusEntry.kind]}`
     }), /*#__PURE__*/React.createElement("div", {
       className: "min-w-0 text-left"
-    }, currentBooking ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-      className: "text-sm font-bold text-slate-900 dark:text-white"
-    }, "\uD604\uC7AC \uC0AC\uC6A9 \uC911"), /*#__PURE__*/React.createElement("div", {
-      className: "text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5"
-    }, currentBooking.extendedProps?.dept, " \xB7 ", formatClock(currentBooking.start), " ~ ", formatClock(currentBooking.end))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-      className: "text-sm font-bold text-emerald-600 dark:text-emerald-400"
-    }, "\uD604\uC7AC \uB300\uC5EC \uAC00\uB2A5"), /*#__PURE__*/React.createElement("div", {
-      className: "text-xs text-slate-400 mt-0.5"
-    }, "\uD604\uC7AC \uC608\uC57D\uB41C \uC0AC\uC6A9\uC790\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.")))), nextBooking && /*#__PURE__*/React.createElement("div", {
-      className: "text-right shrink-0"
     }, /*#__PURE__*/React.createElement("div", {
-      className: "text-[10px] text-slate-400"
-    }, "\uB2E4\uC74C \uC608\uC57D"), /*#__PURE__*/React.createElement("div", {
-      className: "text-xs font-semibold text-slate-700 dark:text-slate-200 mt-0.5"
-    }, formatShortDate(nextBooking.start), " ", formatClock(nextBooking.start))))), /*#__PURE__*/React.createElement("form", {
+      className: "flex items-center gap-2"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: `text-sm font-bold ${statusEntry.kind === 'free' ? 'text-emerald-600 dark:text-emerald-400' : statusEntry.kind === 'past' ? 'text-slate-500 dark:text-slate-400' : 'text-slate-900 dark:text-white'}`
+    }, { past: '지난 예약', now: '현재 사용 중', free: '현재 대여 가능', future: statusEntry.first ? '다음 예약' : '이후 예약' }[statusEntry.kind]), statusIdx !== statusTimeline.nowIdx && /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      onClick: () => setStatusOffset(0),
+      title: "현재 시각 기준 화면으로 돌아가기",
+      className: "text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+    }, "현재 시간으로")), /*#__PURE__*/React.createElement("div", {
+      className: "text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5"
+    }, statusEntry.ev ? `${statusEntry.ev.extendedProps?.dept || ''} · ${formatBookingRange(statusEntry.ev)}` : '현재 예약된 사용자가 없습니다.'))), /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      "aria-label": "다음 예약 보기",
+      disabled: statusIdx >= statusTimeline.entries.length - 1,
+      onClick: () => moveStatus(1),
+      className: "shrink-0 w-7 h-7 -mr-1.5 flex items-center justify-center rounded-lg text-xl leading-none text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-600/50 disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-slate-400 disabled:cursor-default transition"
+    }, "\u203A"))), /*#__PURE__*/React.createElement("form", {
       onSubmit: handleLogin,
       className: "space-y-5"
     }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
@@ -3050,7 +3280,7 @@ function App() {
   }, /*#__PURE__*/React.createElement("header", {
     className: "relative bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-3 sm:px-4 py-1 sm:py-1.5 flex flex-col sm:flex-row justify-between sm:items-center gap-1 sm:gap-3 shrink-0 shadow-sm transition-colors duration-200 z-20"
   }, /*#__PURE__*/React.createElement("div", {
-    className: "hidden sm:flex sm:flex-row sm:items-baseline sm:gap-3 select-none relative z-10"
+    className: "hidden sm:flex sm:flex-row sm:items-baseline sm:gap-3 shrink-0 whitespace-nowrap select-none relative z-10"
   }, /*#__PURE__*/React.createElement("span", {
     className: "text-sm sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition",
     onClick: () => {
@@ -3064,7 +3294,7 @@ function App() {
       }
     }
   }, "DNS : Card-Portal"), /*#__PURE__*/React.createElement("div", {
-    className: "hidden sm:flex items-center text-[11px] sm:text-xs text-blue-600 dark:text-blue-400 font-medium"
+    className: "hidden sm:flex md:hidden xl:flex items-center whitespace-nowrap text-[11px] sm:text-xs text-blue-600 dark:text-blue-400 font-medium"
   }, /*#__PURE__*/React.createElement("svg", {
     xmlns: "http://www.w3.org/2000/svg",
     className: "w-3.5 h-3.5 mr-1",
@@ -3075,7 +3305,7 @@ function App() {
     d: "M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12Zm8.706-1.442c1.146-.573 2.437.463 2.126 1.706l-.709 2.836.042-.02a.75.75 0 0 1 .67 1.34l-.04.022c-1.147.573-2.438-.463-2.127-1.706l.71-2.836-.042.02a.75.75 0 1 1-.671-1.34l.041-.022ZM12 9a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Z",
     clipRule: "evenodd"
   })), /*#__PURE__*/React.createElement("span", null, "\uC608\uC57D\uC740 \uCD5C\uB300 2\uAC1C\uC6D4 \uB0B4 / 3\uC77C \uCD08\uACFC \uC7A5\uAE30 \uC608\uC57D\uC740 \uC81C\uD55C\uB429\uB2C8\uB2E4."))), /*#__PURE__*/React.createElement("div", {
-    className: "hidden md:flex absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-[30] items-center gap-3 px-3 py-1 select-none transition-all whitespace-nowrap"
+    className: "hidden lg:flex flex-1 min-w-0 overflow-hidden justify-center items-center gap-3 px-3 py-1 select-none whitespace-nowrap"
   }, isFetchingStatus ? /*#__PURE__*/React.createElement("div", {
     className: "flex items-center gap-2 text-slate-500 dark:text-slate-400 px-1 py-0.5"
   }, /*#__PURE__*/React.createElement("div", {
@@ -3113,7 +3343,7 @@ function App() {
   }, "\uB2E4\uC74C \uC608\uC57D"), /*#__PURE__*/React.createElement("div", {
     className: "text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate mt-0.5"
   }, formatShortDate(nextBooking.start), " ", formatClock(nextBooking.start)))))), /*#__PURE__*/React.createElement("div", {
-    className: "flex items-center justify-between sm:justify-end w-full sm:w-auto space-x-2 sm:space-x-3 relative z-10"
+    className: "flex items-center justify-between sm:justify-end w-full sm:w-auto shrink-0 space-x-2 sm:space-x-3 relative z-10"
   }, /*#__PURE__*/React.createElement("span", {
     className: "text-xs sm:text-sm text-slate-600 dark:text-slate-300 shrink-0"
   }, /*#__PURE__*/React.createElement("strong", {
@@ -3216,7 +3446,7 @@ function App() {
   }, "\xD7")), /*#__PURE__*/React.createElement("main", {
     className: "flex-1 w-full p-1 sm:p-2 pb-[calc(3.5rem+env(safe-area-inset-bottom))] sm:pb-6 min-h-0 flex flex-col relative overflow-hidden"
   }, /*#__PURE__*/React.createElement("div", {
-    className: `${showListModal ? 'hidden' : 'block'} md:hidden shrink-0 mb-0.5 space-y-1`
+    className: `${showListModal ? 'hidden' : 'block'} lg:hidden shrink-0 mb-0.5 space-y-1`
   }, /*#__PURE__*/React.createElement("div", {
     className: "px-2 py-0.5 flex items-center justify-between gap-2 select-none"
   }, isFetchingStatus ? /*#__PURE__*/React.createElement("div", {
