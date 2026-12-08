@@ -3545,7 +3545,16 @@ function App() {
     className: "shrink-0 font-bold mb-2 text-slate-900 dark:text-white text-sm"
   }, selectedSlot?.startDate, " 예약 목록"), selectedDateReservations.length > 0 ? /*#__PURE__*/React.createElement("div", {
     className: "flex-1 min-h-0 overflow-y-auto soft-scroll -mx-1"
-  }, selectedDateReservations.map(ev => {
+  }, (() => {
+    // 순서 번호 기준은 PC 달력과 같다: 그 날짜 안에서의 시작(전날부터 이어진 예약은 00:00) → 종료 → 제목 순
+    const dayStartMs = new Date((selectedSlot?.startDate || '') + 'T00:00:00').getTime();
+    const dayEndMs = dayStartMs + 86400000;
+    const key = ev => [Math.max(ev.startObj.getTime(), dayStartMs), Math.min(ev.endObj.getTime(), dayEndMs)];
+    return [...selectedDateReservations].sort((a, b) => {
+      const [as, ae] = key(a), [bs, be] = key(b);
+      return as - bs || ae - be || String(a.title).localeCompare(String(b.title));
+    });
+  })().map((ev, idx, arr) => {
     const formatTime = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     const formatDate = d => String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
     const isSameDay = ev.startObj.toDateString() === ev.endObj.toDateString();
@@ -3554,10 +3563,14 @@ function App() {
       key: ev.id,
       onClick: () => openBookingById(ev.id, ev.startObj, ev.endObj),
       className: "px-1 py-3 border-b border-slate-100 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer text-sm flex flex-col gap-1 transition-colors"
-    }, /*#__PURE__*/React.createElement("span", {
-      className: "font-semibold text-blue-700 dark:text-blue-400"
-    }, ev.title), /*#__PURE__*/React.createElement("span", {
-      className: "text-slate-500 dark:text-slate-400 text-xs"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "flex items-center gap-2 min-w-0"
+    }, arr.length > 1 && /*#__PURE__*/React.createElement("span", {
+      className: "shrink-0 inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-200/80 dark:bg-slate-600/70 text-slate-600 dark:text-slate-200 text-[11px] font-bold leading-none"
+    }, idx + 1), /*#__PURE__*/React.createElement("span", {
+      className: "font-semibold text-blue-700 dark:text-blue-400 min-w-0"
+    }, ev.title)), /*#__PURE__*/React.createElement("span", {
+      className: `text-slate-500 dark:text-slate-400 text-xs ${arr.length > 1 ? 'pl-7' : ''}`
     }, timeDisplay));
   })) : /*#__PURE__*/React.createElement("p", {
     className: "text-slate-500 dark:text-slate-400 text-sm text-center py-4"
