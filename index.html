@@ -1718,6 +1718,19 @@ function App() {
     const sameDay = s.toDateString() === e.toDateString();
     return `${formatShortDate(s)} ${formatClock(s)} ~ ${sameDay ? '' : formatShortDate(e) + ' '}${formatClock(e)}`;
   };
+  // 모바일 날짜 목록의 시간 표기: PC 달력 막대와 같은 규칙(9A30-3P 형식, 전일/익일은 "선택한 날짜" 기준, 이틀 넘게 벌어지면 M/D)
+  const formatBookingLabelForDay = (start, end, day) => {
+    const dOnly = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const short = d => {
+      const h = d.getHours(), m = d.getMinutes();
+      return `${h > 12 ? h - 12 : h === 0 ? 12 : h}${h < 12 ? 'A' : 'P'}${m === 0 ? '' : String(m).padStart(2, '0')}`;
+    };
+    const cellDay = dOnly(day);
+    const startDiff = Math.round((cellDay - dOnly(start)) / 86400000);
+    const endDiff = Math.round((dOnly(end) - cellDay) / 86400000);
+    const pre = (d, diff, isEnd) => diff <= 0 ? '' : diff === 1 ? (isEnd ? '익일 ' : '전일 ') : `${d.getMonth() + 1}/${d.getDate()} `;
+    return `${pre(start, startDiff, false)}${short(start)}-${pre(end, endDiff, true)}${short(end)}`;
+  };
   // 로그인 화면 사용 현황 타임라인: [지난 예약 최대 10건] + [현재(사용 중/대여 가능)] + [다음 예약 최대 10건]
   // statusOffset 0 = 현재, 음수 = 이전, 양수 = 이후. 시간이 흘러 목록이 바뀌어도 범위를 벗어나지 않게 아래에서 보정한다.
   const statusTimeline = React.useMemo(() => {
@@ -3555,10 +3568,7 @@ function App() {
       return as - bs || ae - be || String(a.title).localeCompare(String(b.title));
     });
   })().map((ev, idx, arr) => {
-    const formatTime = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-    const formatDate = d => String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
-    const isSameDay = ev.startObj.toDateString() === ev.endObj.toDateString();
-    const timeDisplay = isSameDay ? `${formatTime(ev.startObj)} ~ ${formatTime(ev.endObj)}` : `${formatDate(ev.startObj)} ${formatTime(ev.startObj)} ~ ${formatDate(ev.endObj)} ${formatTime(ev.endObj)}`;
+    const timeDisplay = formatBookingLabelForDay(ev.startObj, ev.endObj, new Date((selectedSlot?.startDate || '') + 'T00:00:00'));
     return /*#__PURE__*/React.createElement("div", {
       key: ev.id,
       onClick: () => openBookingById(ev.id, ev.startObj, ev.endObj),
